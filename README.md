@@ -77,4 +77,4 @@ node test_crypto.cjs
 
 Tento repozitář obsahuje samostatnou implementaci Python WSGI s lokální autentizací a SQLite. Pro vlastní hosting použijte `app:application` za produkčním WSGI serverem a HTTPS reverse proxy. Při HTTPS nastavte `CV_SECURE_COOKIE=1`. Potřebná provozní opatření popisuje [architektura](docs/ARCHITECTURE.md#model-důvěry-a-provoz).
 
-Existuje také samostatná adaptace pro soukromé ChatGPT Sites s Workerem, D1 a R2. Sites vyžaduje přístup na úrovni hostitele ještě před autentizací CipherVault. Pro lokální vývoj a strojovou integraci použijte samostatnou instanci nebo si zajistěte servisní přístup k danému Site. Zdroj adaptace a její data jsou spravovány se Site.
+Existuje také samostatná adaptace pro ChatGPT Sites s Workerem, D1 a R2. U soukromého Site musí klient získat přístup na úrovni hostitele ještě před autentizací CipherVault. Klientské API používá tajemství profilu a administrace vyžaduje místní účet i u veřejně přístupného Site. Zdroj adaptace a její data jsou spravovány se Site.

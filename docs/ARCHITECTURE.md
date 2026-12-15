@@ -22,7 +22,7 @@ flowchart TD
 - Při zápisu se kontrola aktuálního tajemství, sady aktivních klíčů a přidělení čísla verze provádí v transakci. Čas je UTC s mikrosekundami a roste v rámci záznamu. Číslo verze se počítá samostatně pro každou dvojici profilu a záznamu. Po smazání může poslední dostupná verze klesnout a historie může mít mezery. Počitadlo uchovává poslední přidělené číslo a čas pro případ dalšího zápisu.
 - Server ověřuje formát obálky a identifikátory příjemců. Přiřazení zašifrovaného CEK ke správnému veřejnému klíči ověří až příjemce pokusem o dešifrování. SHA-256 uložených bajtů lze použít ke kontrole přesné kopie, zatímco GCM tag ověřuje integritu při dešifrování.
 
-[Integrační příručka](INTEGRATION.md) pokrývá formát JWE, přístup klienta a chování při chybě. [README](../README.md) popisuje lokální provoz a správu. Soukromá adaptace pro Sites používá samostatný Worker, metadata v D1 a JWE v R2. Databáze z lokálního spuštění a úložiště Site jsou oddělené. Při smazání na Sites se v jedné transakci odstraní metadata verze z API a uloží se požadavek na odstranění JWE z R2. Pokud odstranění z R2 selže, lze ho zopakovat bez obnovy verze do API.
+[Integrační příručka](INTEGRATION.md) pokrývá formát JWE, přístup klienta a chování při chybě. [README](../README.md) popisuje lokální provoz a správu. Adaptace pro Sites používá samostatný Worker, metadata v D1 a JWE v R2. Databáze z lokálního spuštění a úložiště Site jsou oddělené. Při smazání na Sites se v jedné transakci odstraní metadata verze z API a uloží se požadavek na odstranění JWE z R2. Pokud odstranění z R2 selže, lze ho zopakovat bez obnovy verze do API.
 
 ## Model důvěry a provoz
 
