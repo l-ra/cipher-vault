@@ -1,0 +1,6 @@
+// Run node test_crypto.cjs. Tests the same WebCrypto functions served to the browser.
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const src=fs.readFileSync(__dirname+'/static/app.js','utf8').split('async function load(){')[0];
+const ctx=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Uint8Array,atob,btoa,JSON,Error,Set,console});
+vm.runInContext(src+`\n globalThis.test={encrypt,decrypt,kid};`,ctx);
+(async()=>{let keys=await Promise.all([1,2,3].map(()=>crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt'])));let pubs=await Promise.all(keys.map(k=>crypto.subtle.exportKey('jwk',k.publicKey))),privs=await Promise.all(keys.map(k=>crypto.subtle.exportKey('jwk',k.privateKey)));let data=require('node:crypto').randomBytes(1024*1024);let jwe=await ctx.test.encrypt(data,pubs);assert.equal(jwe.recipients.length,3);for(let priv of privs)assert.deepEqual(Buffer.from(await ctx.test.decrypt(jwe,priv)),data);let tampered={...jwe,tag:(jwe.tag[0]==='A'?'B':'A')+jwe.tag.slice(1)};await assert.rejects(()=>ctx.test.decrypt(tampered,privs[0]));console.log('WebCrypto: three recipients, 1 MiB, tamper rejection OK');})().catch(e=>{console.error(e);process.exitCode=1});
