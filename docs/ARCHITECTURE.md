@@ -1,84 +1,35 @@
-# CipherVault – zadání a architektura
+# Architektura CipherVault
 
-Datum původního zadání: 15. prosince 2026.
-
-## Cíl
-
-Samostatné verzované úložiště end-to-end šifrovaných dat pro strojovou komunikaci mezi klienty a administrátory. Server uchovává JWE a metadata, ne plaintext ani privátní klíče. Klient určuje identifikátor záznamu; server eviduje každou verzi. Původním cílem bylo hostování v ChatGPT Sites s přihlášením účtem ChatGPT; referenční MVP je samostatná aplikace s lokální autentizací.
-
-## Funkční požadavky
-
-- Veřejně dosažitelné klientské REST API, chráněné sdíleným tajemstvím profilu; samostatné autentizované administrační webové UI a API.
-- Po instalaci inicializace prvního administrátora, který může přidat další administrátory. V MVP je bootstrap chráněn jednorázovým inicializačním tokenem, nikoli libovolným prvním přihlášením.
-- Administrátor vytváří komunikační profily s identifikátorem, spravuje veřejné klíče, získá náhodné tajemství profilu a může ho rotovat.
-- Administrátor předá identifikátor a tajemství klientovi; klient získá aktuální veřejné klíče jako JWKS.
-- Klient šifruje data do JWE General JSON Serialization (RFC 7516), minimálně pro všechny aktivní klíče profilu, případně i pro další příjemce.
-- Původní zadání jednou zmiňovalo JWS; zvolen je JWE, protože jde o šifrování. JWS je podpisový formát a případná kombinace s JWE je samostatný požadavek.
-- Upload JWE pod dvojicí profil/identifikátor záznamu. Každý úspěšný upload vytváří novou verzi; všechny jsou uchovány.
-- Výpis záznamů a verzí, download poslední nebo konkrétní verze, případně výběr nejnovější verze k zadanému času.
-- Záznamy řádově stovky kB až jednotky MB. MVP omezuje celé JWE na 16 MiB, plaintext v UI na 11 MiB.
-- Administrátor může nahrát již zašifrovaný soubor nebo šifrovat lokálně, stáhnout JWE a dešifrovat jej v prohlížeči po načtení privátního JWK. Může generovat klíčový pár v prohlížeči, uložit veřejný klíč do profilu a stáhnout privátní klíč; ten nesmí být posílán na server.
-
-## Architektura
+CipherVault ukládá binární obsah zašifrovaný klientem jako JWE General JSON. Klient vybere profil a identifikátor záznamu. Server při každém úspěšném zápisu přidělí verzi a čas. Klient s odpovídajícím privátním klíčem může dešifrovat uloženou verzi lokálně.
 
 ```mermaid
 flowchart TD
-  C[Klientská aplikace] -->|Bearer token, JWKS a JWE| API[Klientské API]
-  A[Admin v prohlížeči] -->|Admin session| ADM[Admin API]
-  A -->|Admin session, JWE| API
-  C --- CE[Lokální šifrování]
-  A --- AE[WebCrypto: klíče, šifrování, dešifrování]
+  C[Klientská aplikace] -->|Tajemství profilu, JWKS a JWE| API[Klientské API]
+  A[Správce v prohlížeči] -->|Cookie relace| ADM[Admin API]
+  A -->|Cookie relace, JWKS a JWE| API
+  C --- CE[Lokální šifrování a dešifrování]
+  A --- AE[WebCrypto v prohlížeči]
   API --> S[Autorizace, validace JWE, verzování]
   ADM --> S
-  S --> DB[(SQLite: profily, veřejné klíče, verze JWE, admin sessions)]
+  S --> DB[(SQLite)]
 ```
 
-Backend je Python WSGI bez runtime závislostí mimo standardní knihovnu. Frontend používá HTML, CSS a WebCrypto bez externích JS knihoven. Privátní klíče se generují a používají v prohlížeči; export je nešifrovaný JWK. Databáze ukládá původní bajty JWE, metadata, hashe náhodných tokenů a scrypt hashe administrátorských hesel. Verze jsou přidělovány transakčně a server eviduje UTC časy.
+## Hranice mezi klientem a serverem
 
-## Kryptografické rozhodnutí
+- [app.py](../app.py) poskytuje WSGI API, statické soubory, správu přístupu a SQLite úložiště. SQLite obsahuje profily, veřejné JWK, metadata a původní bajty JWE. Ukládají se SHA-256 hashe náhodných tokenů a scrypt hashe hesel správce.
+- [static/app.js](../static/app.js) používá WebCrypto k tvorbě klíčů, šifrování a dešifrování. Generátor v UI vytváří 3072bitový RSA pár. Privátní JWK se exportuje jako nešifrovaný soubor. Import pro dešifrování zůstává v prohlížeči. Dešifrovaný obsah se stáhne jako soubor. Při importu existujícího JWE ho UI před odesláním převede z JSON do své serializace.
+- Správce vytváří profily a spravuje jejich veřejné klíče. Klient s tajemstvím profilu získá aktivní veřejné klíče, čte historii a přidává verze. Admin relace má přístup ke všem profilům.
+- Při zápisu se kontrola aktuálního tajemství, sady aktivních klíčů a přidělení čísla verze provádí v transakci. Čas je UTC s mikrosekundami a roste v rámci záznamu. Číslo verze se počítá samostatně pro každou dvojici profilu a záznamu.
+- Server ověřuje formát obálky a identifikátory příjemců. Přiřazení zašifrovaného CEK ke správnému veřejnému klíči ověří až příjemce pokusem o dešifrování. SHA-256 uložených bajtů lze použít ke kontrole přesné kopie, zatímco GCM tag ověřuje integritu při dešifrování.
 
-| Parametr | MVP |
-|---|---|
-| Formát | JWE General JSON |
-| Šifrování obsahu | A256GCM |
-| Distribuce CEK | RSA-OAEP-256 |
-| Generované klíče | RSA 3072 bitů |
-| Importované klíče | RSA 2048–4096 bitů |
-| Identifikace klíče | RFC 7638 SHA-256 JWK thumbprint |
-| Tajemství profilu | 256 náhodných bitů |
-| Počet příjemců | nejvýše 64 |
-| IV / GCM tag | 96 / 128 bitů |
+[Integrační příručka](INTEGRATION.md) pokrývá formát JWE, přístup klienta a chování při chybě. [README](../README.md) popisuje lokální provoz a správu. Soukromá adaptace pro Sites používá samostatný Worker, metadata v D1 a JWE v R2. Databáze z lokálního spuštění a úložiště Site jsou oddělené.
 
-Jeden náhodný CEK je zabalen pro každého příjemce. Server kontroluje strukturu JWE a přítomnost identifikátorů aktivních klíčů, nikoliv skutečnou dešifrovatelnost. Rotace tajemství nebo klíčů nemění již uložené verze. Nový příjemce automaticky nezíská přístup k historii.
+## Model důvěry a provoz
 
-## API kontrakt
-
-Detailní kontrakt, autentizace, ukázky curl a instrukce ke spuštění jsou v [README](../README.md).
-
-Klientské API pod /api/v1:
-- GET /profiles/{p}/keys
-- GET /profiles/{p}/records
-- POST /profiles/{p}/records/{id}
-- GET /profiles/{p}/records/{id}
-- GET /profiles/{p}/records/{id}?at=2026-12-15T10:00:00Z
-- GET /profiles/{p}/records/{id}/versions
-- GET /profiles/{p}/records/{id}/versions/{n}
-
-GET požadavky pro konkrétní verze vracejí application/jose+json a metadata v HTTP hlavičkách. Časy jsou serverové a dotaz podle času vybere poslední verzi uloženou nejpozději k okamžiku. POST není idempotentní. Tajemství profilu opravňuje k výpisu, čtení i přidávání verzí, ale není dešifrovacím klíčem.
-
-## Ověření a stav
-
-Při importu zdrojů do GitHubu byly lokálně opět spuštěny:
-- python3 -m unittest -v test_api — úspěšně, včetně bootstrapu, admin přístupu, profilu, dvou povinných a jednoho dalšího příjemce, 2 MiB dat, historie, časového dotazu, rotace tajemství a deaktivace klíče.
-- node test_crypto.cjs — úspěšně, WebCrypto, tři příjemci, 1 MiB, odmítnutí manipulovaného tagu.
-
-Nejde o bezpečnostní audit ani úplné UI testy v reálném prohlížeči. Přihlášení ChatGPT účtem a nasazení Sites nejsou implementovány; aplikace není veřejně nasazena.
-
-## Threat model a práce před produkčním nasazením
-
-E2E ochrana před serverem, který pouze ukládá data, neznamená ochranu před aktivně kompromitovaným serverem: může podvrhnout distribuované veřejné klíče nebo JavaScript. Pro citlivý provoz nezávislé ověřování/pinning klíčů, případně samostatně distribuovaný důvěryhodný klient. Identifikátory, časy, velikosti a seznam příjemců zůstávají viditelné. Sdílené tajemství nerozlišuje jednotlivé odesílatele. JWS/podpis odesílatele, ochrana před rollbackem historie a produkční audit nejsou součástí MVP.
-
-Před internetovým nasazením doplnit TLS a produkční WSGI, rate limiting, kvóty, ochranu proti DoS, audit, monitoring, revokaci admin účtů a reset hesel, zálohování a obnovu, revizi kódu, testy UI a případně objektové úložiště. Ověřit limity hostingu, integraci důvěryhodné identity a mapování rolí. Nevěřit klientem zaslaným neověřeným identitním hlavičkám. Bezpečné ukládání a zálohování privátních klíčů je odpovědnost příjemce.
+- Klientské šifrování skrývá obsah před serverem, který ukládá data. Aktivně kompromitovaný host může podvrhnout distribuované veřejné klíče nebo JavaScript. Pro citlivý provoz ověřujte veřejné klíče z nezávislého důvěryhodného zdroje a používejte důvěryhodně distribuovaného klienta.
+- Server vidí identifikátory, časy, velikosti a seznam příjemců. Každý držitel tajemství profilu má stejná oprávnění. Obsah chrání JWE. Identitu odesílatele by musel doložit samostatný podpis, který API v této verzi neposkytuje. Ochrana před vrácením serverové historie do staršího stavu není implementována.
+- Historické verze závisejí na odpovídajících privátních klíčích. Nový příjemce automaticky nezíská přístup ke starým verzím. Deaktivace klíče ovlivňuje nové zápisy. Příjemce s dříve staženou verzí a odpovídajícím klíčem ji může dál dešifrovat.
+- Pro vlastní internetový provoz patří před WSGI server TLS. Naplánujte rate limiting, kvóty, ochranu proti DoS, audit, monitoring, revokaci správců, reset hesel, zálohování a ověření obnovy SQLite. Při integraci identity důvěřujte pouze identitě, kterou ověřil hostitel. Testy API a WebCrypto pokrývají interoperabilitu a základní workflow. Bezpečnostní audit a prohlížečové end-to-end ověření mají samostatný rozsah.
 
 ## Standardy
 
@@ -86,4 +37,3 @@ Před internetovým nasazením doplnit TLS a produkční WSGI, rate limiting, kv
 - [RFC 7517 – JSON Web Key](https://www.rfc-editor.org/rfc/rfc7517)
 - [RFC 7518 – JSON Web Algorithms](https://www.rfc-editor.org/rfc/rfc7518)
 - [RFC 7638 – JWK Thumbprint](https://www.rfc-editor.org/rfc/rfc7638)
-- [RFC 7515 – JSON Web Signature](https://www.rfc-editor.org/rfc/rfc7515)

@@ -1,71 +1,76 @@
 # CipherVault – referenční MVP
 
-Samostatná webová aplikace, REST API, SQLite a lokální WebCrypto. Bez externích JS knihoven. Python 3.10+; samotný server nepotřebuje žádné pip balíčky. **Není publikováno v ChatGPT Sites a neobsahuje přihlášení ChatGPT účtem.** Náhradou je lokální přihlášení administrátorů a jednorázový bootstrap token.
+Samostatná webová aplikace s REST API, SQLite a šifrováním přes WebCrypto v prohlížeči. Server běží na Pythonu 3.10+ a používá standardní knihovnu. Prohlížečové rozhraní používá HTML, CSS a JavaScript bez externích knihoven.
+
+Pro vývoj klientské aplikace začněte [integrační příručkou](docs/INTEGRATION.md) a [specifikací OpenAPI](docs/openapi.yaml). Orientaci ve zdrojích pro agenty obsahuje [AGENTS.md](AGENTS.md). Pro návrh nasazení a model důvěry použijte [architekturu](docs/ARCHITECTURE.md).
 
 ## Spuštění na Linuxu
 
 ```sh
+umask 077
 export CV_BOOTSTRAP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 printf '%s\n' "$CV_BOOTSTRAP_TOKEN"
 python3 app.py
 ```
 
-Otevřete http://127.0.0.1:8080. První admin zadá token, jméno a heslo (nejméně 14 znaků); další administrátory přidá v UI. Po inicializaci nelze bootstrap opakovat. Databáze je standardně `vault.sqlite3`, proměnná `CV_DB` mění cestu. `CV_PORT` a `CV_HOST` mění adresu lokálního serveru. Soubor databáze a jeho WAL/SHM musí být v soukromém adresáři (např. `umask 077`).
+Otevřete http://127.0.0.1:8080. První administrátor zadá inicializační token (nejméně 24 znaků), uživatelské jméno a heslo (14–256 znaků). Po vytvoření prvního účtu se přihlaste. Další administrátory lze přidat v UI. Inicializace se provádí jednou pro každou databázi.
 
-## Kryptografický kontrakt
+| Proměnná | Výchozí hodnota | Účel |
+|---|---|---|
+| `CV_BOOTSTRAP_TOKEN` | prázdná | Jednorázová inicializace prvního účtu |
+| `CV_DB` | `vault.sqlite3` vedle `app.py` | Cesta k SQLite databázi |
+| `CV_HOST` | `127.0.0.1` | Adresa vývojového serveru |
+| `CV_PORT` | `8080` | Port vývojového serveru |
+| `CV_SECURE_COOKIE` | `0` | Při hodnotě `1` session cookie vyžaduje HTTPS |
 
-- JWE General JSON Serialization (RFC 7516), nikoli JWS. `enc=A256GCM` v protected header, `alg=RSA-OAEP-256` společně nebo v per-recipient header. `zip` a `crit` nejsou podporovány. Volitelný `aad` se podporuje.
-- RSA veřejné JWK 2048–4096 bitů s exponentem 65537; generátor v UI vytváří 3072bitové klíče. `kid` profilu je RFC 7638 SHA-256 thumbprint (`e`, `kty`, `n`). Pro interoperabilitu s UI použijte stejnou konvenci i pro další příjemce.
-- Jeden náhodný 256bitový CEK, jeden 96bitový IV a 128bitový GCM tag; CEK je zabalen pro každého příjemce. Maximálně 64 příjemců. Při uploadu se vyžadují všechny aktuálně aktivní klíče profilu; lze přidat další. Server kontroluje strukturu a `kid`, nikoli schopnost jednotlivých příjemců skutečně rozbalit CEK. To bez privátních klíčů nelze ověřit.
-- Soukromý klíč se stáhne jako **nešifrovaný** JWK. Nikdy jej nevkládejte do veřejného importu. Import pro dešifrování používá výhradně WebCrypto v prohlížeči. Dešifrovaný výsledek je binární soubor; neprovádí se vykreslení nedůvěryhodného obsahu.
-- Data, která klient odešle, jsou již šifrovaná. Ukládají se původní bajty JWE požadavku. UI může existující JWE přeformátovat před odesláním. SHA-256 je kontrolní součet uložených bajtů, nikoli podpis.
+Databázi a soubory WAL/SHM udržujte v adresáři s přístupem omezeným na účet serveru.
 
 ## Klientské API
 
-Základ `/api/v1`. Všechny klientské endpointy jsou dostupné bez admin účtu, avšak vyžadují `Authorization: Bearer <tajemství profilu>`. Žádný anonymní přístup k datům. Tajemství je serverem náhodně generovaný 256bitový token, uložen pouze jako SHA-256. Rotace mění tajemství, nikoli klíče nebo již uložená data.
+Základ je `/api/v1`. Strojový klient posílá `Authorization: Bearer <tajemství profilu>`. Tajemství opravňuje k načtení veřejných klíčů, výpisu a stažení záznamů a k přidávání verzí v daném profilu. Server ukládá SHA-256 tajemství. Rotace zneplatní předchozí tajemství a zachová klíče i historii.
 
 | Metoda | Cesta | Účel |
 |---|---|---|
-| GET | `/profiles/{p}/keys` | aktivní veřejné klíče jako JWKS |
-| GET | `/profiles/{p}/records?limit=100&after=...` | záznamy, počty verzí, čas |
-| POST | `/profiles/{p}/records/{id}` | nový JWE záznam/verze, tělo je JWE JSON |
-| GET | `/profiles/{p}/records/{id}` | poslední verze |
-| GET | `/profiles/{p}/records/{id}?at=2026-12-15T10:00:00Z` | nejnovější verze nejpozději k zadanému času |
-| GET | `/profiles/{p}/records/{id}/versions?limit=100&after=0` | metadata verzí |
-| GET | `/profiles/{p}/records/{id}/versions/{n}` | přesná verze |
+| GET | `/profiles/{p}/keys` | Aktivní veřejné klíče jako JWKS |
+| GET | `/profiles/{p}/records` | Výpis záznamů |
+| POST | `/profiles/{p}/records/{id}` | Uložení JWE jako nové verze |
+| GET | `/profiles/{p}/records/{id}` | Poslední verze nebo stav k okamžiku `?at=…` |
+| GET | `/profiles/{p}/records/{id}/versions` | Výpis metadat verzí |
+| GET | `/profiles/{p}/records/{id}/versions/{n}` | Původní bajty konkrétní verze JWE |
 
-Příklad:
-
-```sh
-BASE=http://127.0.0.1:8080/api/v1
-P=client-01
-read -rs SECRET
-curl -fsS -H "Authorization: Bearer $SECRET" "$BASE/profiles/$P/keys"
-curl -fsS -H "Authorization: Bearer $SECRET" -H 'Content-Type: application/jose+json' \
-  --data-binary @payload.jwe.json "$BASE/profiles/$P/records/document-123"
-curl -fsS -H "Authorization: Bearer $SECRET" \
-  "$BASE/profiles/$P/records/document-123/versions/1" -o version1.jwe.json
-curl -fsS -H "Authorization: Bearer $SECRET" --get \
-  --data-urlencode 'at=2026-12-15T10:00:00Z' "$BASE/profiles/$P/records/document-123"
-```
-
-Identifikátory mají 1–128 znaků ASCII (písmena, číslice, tečka, pomlčka, podtržítko; začínají alfanumerickým znakem). Verze začínají 1, pořadí přiřazuje server transakčně. Časy jsou serverové UTC s mikrosekundami. Každý úspěšný POST přidává verzi (opakování požadavku není idempotentní). GET JWE vrací `application/jose+json`, `X-Record-Version`, `X-Record-Created`, `ETag`. Paginace: `next_after` je null na konci. Limit 16 MiB pro celé JSON tělo, což znamená přibližně 11 MiB bezpečného limitu plaintextu při šifrování v UI.
+Úplný kontrakt včetně tvarů odpovědí a statusů obsahuje [OpenAPI](docs/openapi.yaml). [Integrační příručka](docs/INTEGRATION.md) uvádí příklady volání, požadavky na JWE, práci s historií a chování při chybách.
 
 ## Admin API
 
-Cookie session po `/auth/login`, 8 h; všechny mutace s admin session vyžadují hlavičku `X-CV-CSRF: 1`. Admin má přístup ke všem profilům a klientským endpointům. Přehled: `GET /admin/admins`, `POST /admin/admins` (`name`, `password`); `GET /admin/profiles`, `POST /admin/profiles` (`id`); `GET/POST /admin/profiles/{p}/keys` (veřejný JWK); `DELETE /admin/profiles/{p}/keys/{kid}` (deaktivace), `POST /admin/profiles/{p}/secret` (rotace). Historická data se nemění. Administrátorské heslo je hashováno pomocí scrypt. Tokeny relací se ukládají jen hashované.
+Administrátor má přístup ke všem profilům a klientským endpointům. Úspěšné přihlášení nastaví cookie `cv_session` na 8 hodin (`HttpOnly`, `SameSite=Strict`, volitelně `Secure`). U všech mutací s admin relací a u mutací pod `/auth` a `/admin` pošlete `X-CV-CSRF: 1`. Administrátorská hesla používají scrypt a tokeny relací se ukládají jako SHA-256.
+
+| Metoda | Cesta pod `/api/v1` | Účel |
+|---|---|---|
+| GET | `/auth/status` | Jméno přihlášeného správce nebo `null` a stav inicializace |
+| POST | `/auth/bootstrap` | Založení prvního správce (`token`, `name`, `password`) |
+| POST | `/auth/login` | Přihlášení (`name`, `password`) |
+| POST | `/auth/logout` | Ukončení relace |
+| GET / POST | `/admin/admins` | Výpis nebo přidání správce (`name`, `password`) |
+| GET / POST | `/admin/profiles` | Výpis nebo založení profilu (`id`) |
+| GET / POST | `/admin/profiles/{p}/keys` | Výpis všech veřejných klíčů včetně příznaku `active` nebo import veřejného RSA JWK |
+| DELETE | `/admin/profiles/{p}/keys/{kid}` | Deaktivace klíče pro budoucí zápisy |
+| POST | `/admin/profiles/{p}/secret` | Rotace tajemství profilu |
+
+Tajemství je v odpovědi při založení nebo rotaci. Výpis profilů ho neobsahuje. Opětovný import veřejného klíče se stejným `kid` klíč aktivuje.
 
 ## Testy
 
 ```sh
-# test API a kryptografické interoperability, vyžaduje cryptography
-python3 -m unittest -v test_api
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install cryptography
+python -m unittest -v test_api
 # test funkcí WebCrypto, Node.js 20+
 node test_crypto.cjs
 ```
 
-## Nasazení a bezpečnostní omezení
+## Nasazení
 
-Toto je vývojová referenční implementace, nikoli auditovaný produkční systém. WSGI `app:application` lze provozovat za produkčním WSGI serverem a HTTPS reverse proxy. Při HTTPS nastavte `CV_SECURE_COOKIE=1`; vývojový server nevystavujte do internetu. Před publikací doplňte rate limiting, kvóty, ochranu proti DoS, administrátorskou revokaci a reset hesel, audit log, zálohování SQLite, monitoring, případně objektové úložiště pro větší objemy, revizi kódu a integraci identity hostitele. Přihlášení ChatGPT není implementováno; pokud Sites poskytuje ověřenou identitu, lokální auth vrstvu je třeba nahradit ověřenou identitou a mapováním rolí. Nevěřte neověřeným HTTP hlavičkám.
+Tento repozitář obsahuje samostatnou implementaci Python WSGI s lokální autentizací a SQLite. Pro vlastní hosting použijte `app:application` za produkčním WSGI serverem a HTTPS reverse proxy. Při HTTPS nastavte `CV_SECURE_COOKIE=1`. Potřebná provozní opatření popisuje [architektura](docs/ARCHITECTURE.md#model-důvěry-a-provoz).
 
-Model E2E chrání obsah proti serveru, který pouze ukládá data. Aktivně kompromitovaný server může podvrhnout veřejné klíče nebo JavaScript, který se spouští v prohlížeči. Klienti by měli nezávisle ověřovat/pinovat veřejné klíče a jejich změny; pro silnější model je vhodný nezávisle distribuovaný klient. Identifikátory, časy, velikosti a seznam příjemců nejsou utajeny. Sdílené tajemství není dešifrovací klíč, ale umožňuje čtení i přidávání verzí; neidentifikuje konkrétního odesílatele. JWS či jiný podpis není implementován. Bez soukromého klíče nelze obnovit historické verze; přidání nového příjemce historická data samo nepřešifruje. Testy nejsou bezpečnostní audit ani end-to-end UI test v reálném prohlížeči.
+Existuje také samostatná adaptace pro soukromé ChatGPT Sites s Workerem, D1 a R2. Sites vyžaduje přístup na úrovni hostitele ještě před autentizací CipherVault. Pro lokální vývoj a strojovou integraci použijte samostatnou instanci nebo si zajistěte servisní přístup k danému Site. Zdroj adaptace a její data jsou spravovány se Site.

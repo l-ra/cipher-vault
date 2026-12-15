@@ -1,0 +1,365 @@
+openapi: 3.1.0
+info:
+  title: CipherVault – klientské API
+  version: '1'
+  description: |
+    Rozhraní pro strojového klienta s tajemstvím jednoho profilu.
+    Správa profilů a případný přístup na úrovni hostitele mají vlastní rozhraní.
+servers:
+  - url: http://127.0.0.1:8080/api/v1
+    description: Výchozí místní server. Nastavte URL cílové instance.
+security:
+  - profileSecret: []
+paths:
+  /profiles/{p}/keys:
+    parameters:
+      - $ref: '#/components/parameters/Profile'
+    get:
+      operationId: getProfileKeys
+      summary: Načíst aktivní veřejné klíče profilu
+      responses:
+        '200':
+          description: JWKS. Prázdné pole znamená, že zatím nelze přidat verzi.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /profiles/{p}/records:
+    parameters:
+      - $ref: '#/components/parameters/Profile'
+    get:
+      operationId: listRecords
+      summary: Vypsat záznamy seřazené podle identifikátoru
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - name: after
+          in: query
+          description: Pokračování za identifikátorem vráceným v next_after.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Stránka záznamů
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [records, next_after]
+                properties:
+                  records:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RecordSummary'
+                  next_after:
+                    description: Kurzor pro další stránku. Null označuje konec.
+                    oneOf:
+                      - $ref: '#/components/schemas/Identifier'
+                      - type: 'null'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /profiles/{p}/records/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Profile'
+      - $ref: '#/components/parameters/Record'
+    get:
+      operationId: getRecord
+      summary: Stáhnout poslední verzi nebo stav záznamu k okamžiku
+      parameters:
+        - name: at
+          in: query
+          description: Vybere nejnovější verzi vytvořenou nejpozději k danému okamžiku. Časové pásmo je povinné.
+          schema:
+            type: string
+            format: date-time
+            examples: ['2026-01-15T10:00:00Z']
+      responses:
+        '200':
+          $ref: '#/components/responses/Jwe'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/VersionNotFound'
+    post:
+      operationId: appendRecordVersion
+      summary: Přidat novou verzi JWE
+      description: Každý úspěšný požadavek přidá verzi, i při shodě těla s předchozí verzí.
+      requestBody:
+        required: true
+        description: Celé tělo 1 až 16 777 216 bajtů. Odešlete JWE jako bajty JSON s délkou těla.
+        content:
+          application/jose+json:
+            schema:
+              $ref: '#/components/schemas/Jwe'
+      responses:
+        '201':
+          description: Metadata uložené verze
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Profil nemá aktivní klíč nebo v JWE jeden z aktivních příjemců chybí.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: Tělo chybí nebo překračuje 16 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /profiles/{p}/records/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/Profile'
+      - $ref: '#/components/parameters/Record'
+    get:
+      operationId: listRecordVersions
+      summary: Vypsat metadata verzí ve vzestupném pořadí
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - name: after
+          in: query
+          description: Pokračování za verzí vrácenou v next_after.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Stránka verzí. Prázdné pole může označovat záznam bez uložené verze.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions, next_after]
+                properties:
+                  versions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VersionMetadata'
+                  next_after:
+                    description: Kurzor pro další stránku. Null označuje konec.
+                    type: [integer, 'null']
+                    minimum: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /profiles/{p}/records/{id}/versions/{n}:
+    parameters:
+      - $ref: '#/components/parameters/Profile'
+      - $ref: '#/components/parameters/Record'
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getRecordVersion
+      summary: Stáhnout konkrétní verzi
+      responses:
+        '200':
+          $ref: '#/components/responses/Jwe'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/VersionNotFound'
+components:
+  securitySchemes:
+    profileSecret:
+      type: http
+      scheme: bearer
+      description: Náhodné tajemství profilu vydané při jeho založení nebo rotaci.
+  parameters:
+    Profile:
+      name: p
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    Record:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
+  responses:
+    BadRequest:
+      description: Neplatný identifikátor, parametr nebo formát těla.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Chybné nebo chybějící tajemství profilu. Stejnou odpověď dostane klient pro neexistující profil.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    VersionNotFound:
+      description: Dotazu neodpovídá žádná uložená verze.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Jwe:
+      description: Původní uložené bajty JWE. Pro kontrolu SHA-256 čtěte syrové tělo odpovědi.
+      headers:
+        X-Record-Version:
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        X-Record-Created:
+          required: true
+          schema:
+            type: string
+            format: date-time
+        ETag:
+          description: SHA-256 uložených bajtů, hexadecimálně a v uvozovkách.
+          required: true
+          schema:
+            type: string
+            pattern: '^"[0-9a-f]{64}"$'
+      content:
+        application/jose+json:
+          schema:
+            $ref: '#/components/schemas/Jwe'
+  schemas:
+    Identifier:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+      maxLength: 128
+    Base64Url:
+      type: string
+      description: Kanonická base64url bez výplně.
+      pattern: '^[A-Za-z0-9_-]*$'
+    PublicKey:
+      type: object
+      required: [kty, n, e, kid, alg, use]
+      properties:
+        kty:
+          type: string
+          enum: [RSA]
+        n:
+          $ref: '#/components/schemas/Base64Url'
+        e:
+          type: string
+          enum: [AQAB]
+        kid:
+          type: string
+          description: RFC 7638 SHA-256 JWK thumbprint.
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        alg:
+          type: string
+          enum: [RSA-OAEP-256]
+        use:
+          type: string
+          enum: [enc]
+    Jwe:
+      type: object
+      additionalProperties: false
+      required: [protected, recipients, iv, ciphertext, tag]
+      description: |
+        JWE General JSON podle RFC 7516. Protected header obsahuje enc=A256GCM.
+        Výsledná hlavička každého příjemce obsahuje alg=RSA-OAEP-256 a jedinečný kid.
+        Sjednocené hlavičky se nesmějí překrývat. Parametry zip a crit nejsou podporovány.
+        Při zápisu se vyžadují všichni aktivní příjemci profilu.
+      properties:
+        protected:
+          $ref: '#/components/schemas/Base64Url'
+        unprotected:
+          type: object
+        recipients:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [encrypted_key]
+            properties:
+              header:
+                type: object
+              encrypted_key:
+                $ref: '#/components/schemas/Base64Url'
+        iv:
+          $ref: '#/components/schemas/Base64Url'
+        ciphertext:
+          $ref: '#/components/schemas/Base64Url'
+        tag:
+          $ref: '#/components/schemas/Base64Url'
+        aad:
+          $ref: '#/components/schemas/Base64Url'
+    RecordSummary:
+      type: object
+      required: [record, versions, latest, updated]
+      properties:
+        record:
+          $ref: '#/components/schemas/Identifier'
+        versions:
+          type: integer
+          minimum: 1
+        latest:
+          type: integer
+          minimum: 1
+        updated:
+          type: string
+          format: date-time
+    VersionMetadata:
+      type: object
+      required: [record, version, created, size, sha256]
+      properties:
+        record:
+          $ref: '#/components/schemas/Identifier'
+        version:
+          type: integer
+          minimum: 1
+        created:
+          type: string
+          format: date-time
+        size:
+          description: Délka uložené serializace JWE v bajtech.
+          type: integer
+          minimum: 1
+          maximum: 16777216
+        sha256:
+          description: SHA-256 uložených bajtů JWE, hexadecimálně.
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
