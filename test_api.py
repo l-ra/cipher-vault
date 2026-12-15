@@ -1,14 +1,16 @@
 """Integration tests: python -m unittest -v test_api (requires cryptography)."""
 import os,tempfile,unittest,json,io,hashlib
+from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric import rsa,padding
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 TMP=tempfile.TemporaryDirectory(); os.environ['CV_DB']=TMP.name+'/test.sqlite3'; os.environ['CV_BOOTSTRAP_TOKEN']='test-only-bootstrap-token-very-long'
 import app
 
-def call(method,path,obj=None,secret=None,cookie=None):
+def call(method,path,obj=None,secret=None,cookie=None,csrf=True):
  path,_,query=path.partition('?'); data=json.dumps(obj).encode() if obj is not None else b''; response={}
- env={'PATH_INFO':path,'QUERY_STRING':query,'REQUEST_METHOD':method,'CONTENT_LENGTH':str(len(data)),'wsgi.input':io.BytesIO(data),'HTTP_X_CV_CSRF':'1'}
+ env={'PATH_INFO':path,'QUERY_STRING':query,'REQUEST_METHOD':method,'CONTENT_LENGTH':str(len(data)),'wsgi.input':io.BytesIO(data)}
+ if csrf: env['HTTP_X_CV_CSRF']='1'
  if secret: env['HTTP_AUTHORIZATION']='Bearer '+secret
  if cookie: env['HTTP_COOKIE']=cookie
  def start(s,h): response.update(status=int(s.split()[0]),headers=dict(h))
@@ -50,4 +52,48 @@ class Integration(unittest.TestCase):
   self.assertEqual(call('DELETE',admin+'/keys/'+app.jwk_public(k2[1])['kid'],cookie=cookie)[0],200)
   self.assertEqual(call('POST',record,jwe(b'rotated',[k1]),secret=new['secret'])[0],201)
   self.assertEqual(call('POST','/api/v1/auth/logout',cookie=cookie)[0],200); self.assertEqual(call('GET','/api/v1/admin/profiles',cookie=cookie)[0],401)
+class RecordDeletion(unittest.TestCase):
+ def test_admin_delete_and_keep_version_numbers(self):
+  with tempfile.TemporaryDirectory() as directory, patch.object(app,'DB',directory+'/delete.sqlite3'):
+   app.init()
+   account={'name':'admin','password':'long-test-password-123'}
+   self.assertEqual(call('POST','/api/v1/auth/bootstrap',account|{'token':os.environ['CV_BOOTSTRAP_TOKEN']})[0],201)
+   _,headers,_=call('POST','/api/v1/auth/login',account)
+   cookie=headers['Set-Cookie'].split(';')[0]
+   _,_,profile=call('POST','/api/v1/admin/profiles',{'id':'p'},cookie=cookie)
+   secret=profile['secret']
+   admin='/api/v1/admin/profiles/p'
+   record='/api/v1/profiles/p/records/document'
+   delete=admin+'/records/document'
+   pair=key()
+   self.assertEqual(call('POST',admin+'/keys',pair[1],cookie=cookie)[0],201)
+   payload=jwe(b'document',[pair])
+   status,_,first=call('POST',record,payload,secret=secret)
+   self.assertEqual(status,201)
+   self.assertEqual(call('POST',record,payload,secret=secret)[2]['version'],2)
+   self.assertEqual(call('POST',record+'-other',payload,secret=secret)[0],201)
+
+   # Reopen a database created before record heads were introduced.
+   with app.db() as connection:
+    connection.executescript('DROP TRIGGER retain_record_head; DROP TABLE record_heads;')
+   app.init()
+
+   self.assertEqual(call('DELETE',delete,secret=secret)[0],401)
+   self.assertEqual(call('DELETE',delete,cookie=cookie,csrf=False)[0],403)
+   self.assertEqual(call('DELETE',delete+'/versions/0',cookie=cookie)[0],400)
+   self.assertEqual(call('DELETE',delete+'/versions/2',cookie=cookie)[2],{'deleted':1})
+   self.assertEqual(call('GET',record+'/versions/2',secret=secret)[0],404)
+   self.assertEqual(call('GET',record,secret=secret)[1]['X-Record-Version'],'1')
+   self.assertEqual(call('GET',record+'?at='+first['created'],secret=secret)[0],200)
+   self.assertEqual(call('POST',record,payload,secret=secret)[2]['version'],3)
+   self.assertEqual(call('DELETE',delete,cookie=cookie)[2],{'deleted':2})
+   self.assertEqual(call('DELETE',delete,cookie=cookie)[0],404)
+   self.assertEqual(call('GET',record,secret=secret)[0],404)
+   self.assertEqual(call('GET',record+'/versions',secret=secret)[2],{'versions':[],'next_after':None})
+   self.assertEqual(call('GET',record+'-other',secret=secret)[0],200)
+   records=call('GET','/api/v1/profiles/p/records',secret=secret)[2]['records']
+   self.assertEqual([entry['record'] for entry in records],['document-other'])
+   self.assertEqual(call('POST',record,payload,secret=secret)[2]['version'],4)
+   self.assertEqual(call('GET',record+'/versions/1',secret=secret)[0],404)
+
 if __name__=='__main__': unittest.main()

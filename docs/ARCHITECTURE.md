@@ -19,10 +19,10 @@ flowchart TD
 - [app.py](../app.py) poskytuje WSGI API, statické soubory, správu přístupu a SQLite úložiště. SQLite obsahuje profily, veřejné JWK, metadata a původní bajty JWE. Ukládají se SHA-256 hashe náhodných tokenů a scrypt hashe hesel správce.
 - [static/app.js](../static/app.js) používá WebCrypto k tvorbě klíčů, šifrování a dešifrování. Generátor v UI vytváří 3072bitový RSA pár. Privátní JWK se exportuje jako nešifrovaný soubor. Import pro dešifrování zůstává v prohlížeči. Dešifrovaný obsah se stáhne jako soubor. Při importu existujícího JWE ho UI před odesláním převede z JSON do své serializace.
 - Správce vytváří profily a spravuje jejich veřejné klíče. Klient s tajemstvím profilu získá aktivní veřejné klíče, čte historii a přidává verze. Admin relace má přístup ke všem profilům.
-- Při zápisu se kontrola aktuálního tajemství, sady aktivních klíčů a přidělení čísla verze provádí v transakci. Čas je UTC s mikrosekundami a roste v rámci záznamu. Číslo verze se počítá samostatně pro každou dvojici profilu a záznamu.
+- Při zápisu se kontrola aktuálního tajemství, sady aktivních klíčů a přidělení čísla verze provádí v transakci. Čas je UTC s mikrosekundami a roste v rámci záznamu. Číslo verze se počítá samostatně pro každou dvojici profilu a záznamu. Po smazání může poslední dostupná verze klesnout a historie může mít mezery. Počitadlo uchovává poslední přidělené číslo a čas pro případ dalšího zápisu.
 - Server ověřuje formát obálky a identifikátory příjemců. Přiřazení zašifrovaného CEK ke správnému veřejnému klíči ověří až příjemce pokusem o dešifrování. SHA-256 uložených bajtů lze použít ke kontrole přesné kopie, zatímco GCM tag ověřuje integritu při dešifrování.
 
-[Integrační příručka](INTEGRATION.md) pokrývá formát JWE, přístup klienta a chování při chybě. [README](../README.md) popisuje lokální provoz a správu. Soukromá adaptace pro Sites používá samostatný Worker, metadata v D1 a JWE v R2. Databáze z lokálního spuštění a úložiště Site jsou oddělené.
+[Integrační příručka](INTEGRATION.md) pokrývá formát JWE, přístup klienta a chování při chybě. [README](../README.md) popisuje lokální provoz a správu. Soukromá adaptace pro Sites používá samostatný Worker, metadata v D1 a JWE v R2. Databáze z lokálního spuštění a úložiště Site jsou oddělené. Při smazání na Sites se v jedné transakci odstraní metadata verze z API a uloží se požadavek na odstranění JWE z R2. Pokud odstranění z R2 selže, lze ho zopakovat bez obnovy verze do API.
 
 ## Model důvěry a provoz
 

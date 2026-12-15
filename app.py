@@ -48,7 +48,18 @@ def init():
  CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,secret TEXT NOT NULL,created TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS keys(profile TEXT REFERENCES profiles(id),kid TEXT,jwk TEXT,active INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(profile,kid));
  CREATE TABLE IF NOT EXISTS versions(profile TEXT REFERENCES profiles(id),record TEXT,version INTEGER,created TEXT,body BLOB,sha256 TEXT,PRIMARY KEY(profile,record,version));
- CREATE INDEX IF NOT EXISTS versions_time ON versions(profile,record,created,version);''')
+ CREATE INDEX IF NOT EXISTS versions_time ON versions(profile,record,created,version);
+ BEGIN IMMEDIATE;
+ CREATE TABLE IF NOT EXISTS record_heads(
+  profile TEXT REFERENCES profiles(id),record TEXT,version INTEGER NOT NULL,created TEXT NOT NULL,PRIMARY KEY(profile,record)
+ );
+ INSERT INTO record_heads SELECT profile,record,MAX(version),MAX(created) FROM versions
+  WHERE NOT EXISTS (SELECT 1 FROM record_heads) GROUP BY profile,record;
+ CREATE TRIGGER IF NOT EXISTS retain_record_head AFTER INSERT ON versions BEGIN
+  INSERT INTO record_heads VALUES(NEW.profile,NEW.record,NEW.version,NEW.created)
+   ON CONFLICT(profile,record) DO UPDATE SET version=excluded.version,created=excluded.created;
+ END;
+ COMMIT;''')
 
 def jwk_public(j):
  need(isinstance(j,dict) and j.get('kty')=='RSA','RSA public JWK required')
@@ -111,6 +122,18 @@ def add_admin(c,name,p):
  except sqlite3.IntegrityError: raise Error(409,'Admin already exists')
 def metadata(r): return {k:r[k] for k in ('record','version','created','size','sha256')}
 
+def delete_record(c,pid,rid,version):
+ sql='DELETE FROM versions WHERE profile=? AND record=?'
+ args=[pid,rid]
+ if version is not None:
+  n=int(version)
+  need(0<n<=2**63-1,'Invalid version')
+  sql+=' AND version=?'
+  args.append(n)
+ deleted=c.execute(sql,args).rowcount
+ need(deleted,'Version not found' if version is not None else 'Record not found',404)
+ return response({'deleted':deleted})
+
 def handle(c,e):
  path=e.get('PATH_INFO','/'); method=e['REQUEST_METHOD']; q=parse_qs(e.get('QUERY_STRING','')); parts=path.strip('/').split('/')
  if method=='GET' and path in ('/','/app.js','/style.css'):
@@ -160,6 +183,9 @@ def handle(c,e):
      c.execute('INSERT INTO keys VALUES(?,?,?,1) ON CONFLICT(profile,kid) DO UPDATE SET active=1',(pid,j['kid'],json.dumps(j))); return response(j,201)
    if len(parts)==7 and parts[5]=='keys' and method=='DELETE':
     kid=ident(parts[6]); r=c.execute('UPDATE keys SET active=0 WHERE profile=? AND kid=?',(pid,kid)); need(r.rowcount,'Key not found',404); return response({'ok':True})
+   if method=='DELETE' and parts[5:6]==['records']:
+    if len(parts)==7 or (len(parts)==9 and parts[7]=='versions'):
+     return delete_record(c,pid,ident(parts[6]),parts[8] if len(parts)==9 else None)
  if len(parts)>=4 and parts[2]=='profiles':
   pid=ident(parts[3]); profile_auth(c,e,pid,admin)
   if parts[4:]==['keys'] and method=='GET': return response({'keys':keys(c,pid)})
@@ -172,8 +198,9 @@ def handle(c,e):
    if len(parts)==6 and method=='POST':
     o,data=body(e); c.execute('BEGIN IMMEDIATE'); profile_auth(c,e,pid,admin)
     kk=keys(c,pid); need(kk,'Profile has no active key',409); validate_jwe(o,{k['kid']:len(dec(k['n'])) for k in kk})
-    v=c.execute('SELECT COALESCE(MAX(version),0)+1 FROM versions WHERE profile=? AND record=?',base).fetchone()[0]
-    t=now(); prev=c.execute('SELECT MAX(created) FROM versions WHERE profile=? AND record=?',base).fetchone()[0]
+    head=c.execute('SELECT version,created FROM record_heads WHERE profile=? AND record=?',base).fetchone()
+    v=head['version']+1 if head else 1
+    t=now(); prev=head['created'] if head else None
     if prev and t<=prev: t=(dt.datetime.fromisoformat(prev.replace('Z','+00:00'))+dt.timedelta(microseconds=1)).isoformat(timespec='microseconds').replace('+00:00','Z')
     sha=hashlib.sha256(data).hexdigest(); c.execute('INSERT INTO versions VALUES(?,?,?,?,?,?)',(*base,v,t,data,sha)); return response({'record':rid,'version':v,'created':t,'size':len(data),'sha256':sha},201)
    if parts[6:]==['versions'] and method=='GET':

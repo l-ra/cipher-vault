@@ -55,6 +55,10 @@ Administrátor má přístup ke všem profilům a klientským endpointům. Úsp�
 | GET / POST | `/admin/profiles/{p}/keys` | Výpis všech veřejných klíčů včetně příznaku `active` nebo import veřejného RSA JWK |
 | DELETE | `/admin/profiles/{p}/keys/{kid}` | Deaktivace klíče pro budoucí zápisy |
 | POST | `/admin/profiles/{p}/secret` | Rotace tajemství profilu |
+| DELETE | `/admin/profiles/{p}/records/{id}/versions/{n}` | Smazání jedné uložené verze |
+| DELETE | `/admin/profiles/{p}/records/{id}` | Smazání záznamu se všemi verzemi |
+
+V administraci lze u záznamu vybrat **Smazat záznam** nebo u konkrétní verze **Smazat verzi**. Obě akce vyžadují potvrzení. API vrací `200` s počtem smazaných verzí v poli `deleted` a pro chybějící záznam či verzi `404`. Smazané verze zmizí z výpisů i historických dotazů. Po novém zápisu číslování pokračuje od poslední vydané verze.
 
 Tajemství je v odpovědi při založení nebo rotaci. Výpis profilů ho neobsahuje. Opětovný import veřejného klíče se stejným `kid` klíč aktivuje.
 
