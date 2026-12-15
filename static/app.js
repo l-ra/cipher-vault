@@ -21,9 +21,80 @@ async function refreshProfiles(){let {profiles}=await j('/api/v1/admin/profiles'
 async function refreshAdmins(){let {admins}=await j('/api/v1/admin/admins');$('admins').replaceChildren();for(let a of admins)item('admins',a,'')}
 async function openProfile(id){profile=id;record=null;$('profilePanel').hidden=false;$('versionPanel').hidden=true;$('profileTitle').textContent=id;$('secret').hidden=true;$('secret').textContent='';$('privateKey').value='';await refreshKeys();await refreshRecords()}
 async function refreshKeys(){let {keys}=await j(A()+'/keys');$('keys').replaceChildren();for(let k of keys)item('keys',k.kid,k.active?'Aktivní · RSA':'Neaktivní · historický',k.active?[btn('Deaktivovat',async()=>{if(confirm('Klíč nebude vyžadován u nových verzí. Pokračovat?')){await j(A()+'/keys/'+k.kid,'DELETE');await refreshKeys()}})]:[])}
-async function refreshRecords(more=false){let path=P()+'/records'+(more&&recordCursor?'?after='+encodeURIComponent(recordCursor):'');let {records,next_after}=await j(path);if(!more)$('records').replaceChildren();for(let r of records)item('records',r.record,`${r.versions} verzí · ${r.updated}`,[btn('Verze',()=>openRecord(r.record))]);recordCursor=next_after;$('moreRecords').hidden=!recordCursor}
+function deleteButton(label, profileId, recordId, version = null) {
+  const button = el('button', label);
+  button.type = 'button';
+  button.className = 'danger';
+  const target = version === null
+    ? `záznam „${recordId}“ se všemi verzemi`
+    : `verzi ${version} záznamu „${recordId}“`;
+  button.setAttribute('aria-label', 'Smazat ' + target);
+  button.addEventListener('click', async () => {
+    if (!confirm(`Trvale smazat ${target} v profilu „${profileId}“?`)) return;
+
+    const path = '/api/v1/admin/profiles/' + encodeURIComponent(profileId)
+      + '/records/' + encodeURIComponent(recordId)
+      + (version === null ? '' : '/versions/' + version);
+    button.disabled = true;
+    try {
+      await j(path, 'DELETE');
+      if (profile === profileId && record === recordId) {
+        const remaining = version === null ? 0 : await refreshVersions();
+        if (remaining === 0 && profile === profileId && record === recordId) {
+          record = null;
+          versionCursor = null;
+          $('versionPanel').hidden = true;
+          $('versions').replaceChildren();
+          $('privateKey').value = '';
+        }
+      }
+      if (profile === profileId) await refreshRecords();
+      status(version === null ? 'Záznam se všemi verzemi byl smazán.' : `Verze ${version} byla smazána.`);
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+async function refreshRecords(more = false) {
+  const profileId = profile;
+  const path = P() + '/records' + (more && recordCursor ? '?after=' + encodeURIComponent(recordCursor) : '');
+  const {records, next_after} = await j(path);
+  if (profile !== profileId) return;
+  if (!more) $('records').replaceChildren();
+  for (const entry of records) {
+    item('records', entry.record, `${entry.versions} verzí · ${entry.updated}`, [
+      btn('Verze', () => openRecord(entry.record)),
+      deleteButton('Smazat záznam', profileId, entry.record),
+    ]);
+  }
+  recordCursor = next_after;
+  $('moreRecords').hidden = !recordCursor;
+}
+
 async function openRecord(r){record=r;$('versionPanel').hidden=false;$('versionTitle').textContent='Verze · '+r;$('privateKey').value='';await refreshVersions()}
-async function refreshVersions(more=false){let {versions,next_after}=await j(R()+'/versions'+(more&&versionCursor?'?after='+versionCursor:''));if(!more)$('versions').replaceChildren();for(let v of versions)item('versions',`Verze ${v.version}`,`${v.created} · ${Math.round(v.size/1024)} KiB`,[btn('JWE',()=>getData('/versions/'+v.version,false)),btn('Dešifrovat',()=>getData('/versions/'+v.version,true))]);versionCursor=next_after;$('moreVersions').hidden=!versionCursor}
+
+async function refreshVersions(more = false) {
+  const profileId = profile;
+  const recordId = record;
+  const {versions, next_after} = await j(R() + '/versions' + (more && versionCursor ? '?after=' + versionCursor : ''));
+  if (profile !== profileId || record !== recordId) return;
+  if (!more) $('versions').replaceChildren();
+  for (const entry of versions) {
+    const suffix = '/versions/' + entry.version;
+    item('versions', `Verze ${entry.version}`, `${entry.created} · ${Math.round(entry.size / 1024)} KiB`, [
+      btn('JWE', () => getData(suffix, false)),
+      btn('Dešifrovat', () => getData(suffix, true)),
+      deleteButton('Smazat verzi', profileId, recordId, entry.version),
+    ]);
+  }
+  versionCursor = next_after;
+  $('moreVersions').hidden = !versionCursor;
+  return versions.length;
+}
 async function getData(suffix='',plain=false){let key;if(plain){let f=$('privateKey').files[0];if(!f)throw Error('Vyberte soukromý JWK');key=JSON.parse(await f.text())}let res=await api(R()+suffix),v=res.headers.get('X-Record-Version'),name=record+'-v'+v;if(plain){let bytes=await decrypt(await res.json(),key);download(bytes,name+'.bin');$('privateKey').value='';status('Dešifrováno lokálně.')}else download(await res.arrayBuffer(),name+'.jwe.json','application/jose+json')}
 action('login',async()=>{let name=$('user').value,password=$('password').value;if(!initialized)await j('/api/v1/auth/bootstrap','POST',{name,password,token:$('bootstrap').value});$('bootstrap').value='';await j('/api/v1/auth/login','POST',{name,password});$('password').value='';await load();status('Přihlášeno.')},'submit');
 action('logout',async()=>{await j('/api/v1/auth/logout','POST');location.reload()});
